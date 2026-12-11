@@ -29,6 +29,17 @@ The extension registers:
 
 `/transcribe` remains available as a compatibility alias for `/voice-settings`.
 
+## Transcript cleanup
+
+Off by default. When on, each dictation's raw transcript is sent to an LLM once more, which removes filler words (um, 嗯, 呃…), repetitions, and fixes punctuation, then the cleaned text is pasted. Configure it under **Cleanup** in `/voice-settings`:
+
+- **Enabled**: turn cleanup on or off.
+- **Model**: use the session model (default) or any authenticated model. If the chosen model is no longer available, the session model is used and you're warned once.
+- **Prompt**: edit the instructions in a multi-line editor. Reset restores the built-in prompt; only a customized prompt is saved.
+- **Conversation context**: when on, the most recent user and assistant messages (up to about 2000 characters) are sent as reference for names and terms.
+
+Cleanup applies only to dictation, not `transcribe_file`. It times out after 15 seconds. Pressing `Escape` while cleaning up pastes the raw transcript. If cleanup fails, the raw transcript is pasted and a warning says why. Requests go to the model's provider, so the transcript leaves your machine when cleanup is on. Set `PI_VOICE_DEBUG=1` to log the raw transcript.
+
 ## Upgrading from pi-transcribe
 
 It's recommended to install Pi Voice via NPM. If you have an older install of pi-transcribe uninstall it via: 

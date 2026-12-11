@@ -30,6 +30,7 @@ const settings: TranscribeSettings = {
   voiceActivityDetection: true,
   longformChunking: true,
   transcribeFileExposure: "direct",
+  cleanup: { enabled: false, includeConversationContext: false },
   model: {
     source: "catalog",
     id: "parakeet-unified-en-0.6b",

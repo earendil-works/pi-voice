@@ -23,11 +23,13 @@ import {
   settingsWithPreferredLanguages,
   writeSettings,
   type ChineseOutput,
+  type CleanupSettings,
   type MicrophoneSetting,
   type TranscribeSettings,
   type TranscriptionLanguage,
 } from "./settings.js";
 import { displayShortcut } from "./shortcut-core.js";
+import { DEFAULT_CLEANUP_PROMPT } from "./transcript-cleanup.js";
 import { createShortcutPicker } from "./shortcuts.js";
 import {
   padToWidth,
@@ -46,8 +48,11 @@ type SettingsAction =
   | "model"
   | "transcription-language"
   | "chinese-output"
+  | "cleanup"
   | "microphone"
   | "shortcut";
+
+type CleanupAction = "enabled" | "model" | "prompt" | "reset-prompt" | "context";
 
 type SettingsHomeChoice = SingleSelectChoice<SettingsAction> & {
   summary: string;
@@ -108,6 +113,41 @@ function downloadLanguageDetector(ctx: ExtensionContext, fallback: string): void
     .finally(() => { detectorDownload = undefined; });
 }
 
+function cleanupSummary(cleanup: CleanupSettings): string {
+  if (!cleanup.enabled) return "Off";
+  return cleanup.model ? `On · ${cleanup.model.id}` : "On · session model";
+}
+
+function cleanupChoices(cleanup: CleanupSettings): SingleSelectChoice<CleanupAction>[] {
+  return [
+    {
+      value: "enabled",
+      label: `Enabled  ${cleanup.enabled ? "on" : "off"}`,
+      description: "Run each dictation through the cleanup model before pasting",
+    },
+    {
+      value: "model",
+      label: `Model  ${cleanup.model ? cleanup.model.id : "session model"}`,
+      description: "Model used for cleanup, or the session model",
+    },
+    {
+      value: "prompt",
+      label: `Prompt  ${cleanup.prompt === undefined ? "default" : "custom"}`,
+      description: "Instructions the cleanup model follows",
+    },
+    {
+      value: "reset-prompt",
+      label: "Reset prompt",
+      description: "Go back to the built-in cleanup prompt",
+    },
+    {
+      value: "context",
+      label: `Conversation context  ${cleanup.includeConversationContext ? "on" : "off"}`,
+      description: "Send recent conversation so names and terms are spelled right",
+    },
+  ];
+}
+
 function settingsHomeChoices(
   configured: TranscribeSettings,
   permission: Permission,
@@ -147,6 +187,12 @@ function settingsHomeChoices(
   }
 
   choices.push(
+    {
+      value: "cleanup",
+      label: "Cleanup",
+      summary: cleanupSummary(configured.cleanup),
+      description: "Tidy dictated text with a model: remove filler words and fix punctuation",
+    },
     {
       value: "microphone",
       label: "Microphone",
@@ -307,6 +353,96 @@ export async function offerMacOSPermissionHelp(
   if (openSettings) await openMacOSMicrophoneSettings(pi, ctx);
 }
 
+async function chooseCleanupModel(
+  ctx: ExtensionContext,
+  current: CleanupSettings["model"],
+): Promise<CleanupSettings["model"] | "session" | undefined> {
+  const SESSION = "session";
+  const available = ctx.modelRegistry.getAvailable();
+  const keyOf = (provider: string, id: string) => `${provider}/${id}`;
+  const choices: SingleSelectChoice<string>[] = [
+    {
+      value: SESSION,
+      label: "Use session model",
+      description: "Follow the model the session is using",
+    },
+    ...available.map((model) => ({
+      value: keyOf(model.provider, model.id),
+      label: model.name ?? model.id,
+      description: keyOf(model.provider, model.id),
+    })),
+  ];
+  const selected = await ctx.ui.custom<string | undefined>((tui, theme, keybindings, done) =>
+    new SingleSelectPicker(
+      tui,
+      theme,
+      keybindings,
+      choices,
+      current ? keyOf(current.provider, current.id) : SESSION,
+      { title: "Cleanup model", cancelLabel: "back" },
+      done,
+    ),
+  );
+  if (selected === undefined) return undefined;
+  if (selected === SESSION) return SESSION;
+  const chosen = available.find((model) => keyOf(model.provider, model.id) === selected);
+  return chosen ? { provider: chosen.provider, id: chosen.id } : undefined;
+}
+
+/** Cleanup has its own sub-menu; each row saves on its own. */
+async function editCleanup(ctx: ExtensionContext, configured: TranscribeSettings): Promise<void> {
+  while (true) {
+    const cleanup = configured.cleanup;
+    const action = await ctx.ui.custom<CleanupAction | undefined>((tui, theme, keybindings, done) =>
+      new SingleSelectPicker(
+        tui,
+        theme,
+        keybindings,
+        cleanupChoices(cleanup),
+        undefined,
+        { title: "Transcript cleanup", cancelLabel: "back" },
+        done,
+      ),
+    );
+    if (!action) return;
+
+    if (action === "enabled") {
+      const enabled = !cleanup.enabled;
+      await saveCleanup(ctx, configured, { ...cleanup, enabled }, `Transcript cleanup ${enabled ? "on" : "off"}`);
+    } else if (action === "model") {
+      const model = await chooseCleanupModel(ctx, cleanup.model);
+      if (model === undefined) continue;
+      const next = model === "session" ? undefined : model;
+      await saveCleanup(ctx, configured, { ...withoutKey(cleanup, "model"), ...(next ? { model: next } : {}) }, "Cleanup model saved");
+    } else if (action === "prompt") {
+      const edited = await ctx.ui.editor("Cleanup prompt", cleanup.prompt ?? DEFAULT_CLEANUP_PROMPT);
+      if (edited === undefined || edited.trim() === "") continue;
+      const prompt = edited.trim() === DEFAULT_CLEANUP_PROMPT ? undefined : edited;
+      await saveCleanup(ctx, configured, { ...withoutKey(cleanup, "prompt"), ...(prompt !== undefined ? { prompt } : {}) }, "Cleanup prompt saved");
+    } else if (action === "reset-prompt") {
+      await saveCleanup(ctx, configured, withoutKey(cleanup, "prompt"), "Cleanup prompt reset to default");
+    } else if (action === "context") {
+      const includeConversationContext = !cleanup.includeConversationContext;
+      await saveCleanup(ctx, configured, { ...cleanup, includeConversationContext }, `Conversation context ${includeConversationContext ? "on" : "off"}`);
+    }
+  }
+}
+
+function withoutKey<T extends object, K extends keyof T>(value: T, key: K): Omit<T, K> {
+  const copy = { ...value };
+  delete (copy as Partial<T>)[key];
+  return copy;
+}
+
+async function saveCleanup(
+  ctx: ExtensionContext,
+  configured: TranscribeSettings,
+  cleanup: CleanupSettings,
+  message: string,
+): Promise<void> {
+  await saveUpdatedSettings(ctx, configured, { ...configured, cleanup }, message);
+}
+
 export async function showSettingsMenu(
   pi: ExtensionAPI,
   ctx: ExtensionContext,
@@ -353,6 +489,7 @@ export async function showSettingsMenu(
         voiceActivityDetection: configured.voiceActivityDetection,
         longformChunking: configured.longformChunking,
         transcribeFileExposure: configured.transcribeFileExposure,
+        cleanup: configured.cleanup,
         postActivation: "stay",
         onPreferredLanguagesChange: async (preferredLanguages) => {
           if (languagesEqual(preferredLanguages, configured.preferredLanguages)) return;
@@ -416,6 +553,11 @@ export async function showSettingsMenu(
         { ...configured, microphone },
         `Microphone saved as ${summary}`,
       );
+      continue;
+    }
+
+    if (action === "cleanup") {
+      await editCleanup(ctx, configured);
       continue;
     }
 
