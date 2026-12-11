@@ -10,6 +10,7 @@ import {
 } from "../src/transcript-cleanup.js";
 
 const CONTEXT_HEADER = "Conversation context (reference only, for terms and names):";
+const FOLDER_HEADER = "Working folder (reference only, for terms and names):";
 
 function textMessage(role: "user" | "assistant", text: string) {
   return { type: "message", message: { role, content: text } };
@@ -26,9 +27,34 @@ test("without conversation context the system prompt is the user's prompt and th
 });
 
 test("conversation context is appended to the system prompt under a fixed header", () => {
-  const request = buildCleanupRequest("Clean it.", "pie voice works", "user: we are building pi-voice");
+  const request = buildCleanupRequest("Clean it.", "pie voice works", { context: "user: we are building pi-voice" });
   assert.equal(request.systemPrompt, `Clean it.\n\n${CONTEXT_HEADER}\nuser: we are building pi-voice`);
   assert.equal(request.userText, "pie voice works");
+});
+
+test("the working folder name is appended to the system prompt under a fixed header", () => {
+  const request = buildCleanupRequest("Clean it.", "\u6d3e is great", { folder: "pi-voice" });
+  assert.equal(request.systemPrompt, `Clean it.\n\n${FOLDER_HEADER} pi-voice`);
+  assert.equal(request.userText, "\u6d3e is great");
+});
+
+test("the working folder comes before the conversation context", () => {
+  const request = buildCleanupRequest("Clean it.", "x", { folder: "pi-voice", context: "user: hi" });
+  assert.equal(request.systemPrompt, `Clean it.\n\n${FOLDER_HEADER} pi-voice\n\n${CONTEXT_HEADER}\nuser: hi`);
+});
+
+test("a blank working folder adds nothing", () => {
+  assert.equal(buildCleanupRequest("Clean it.", "x", { folder: "  " }).systemPrompt, "Clean it.");
+});
+
+test("the working folder is sent to the model with the cleanup request", async () => {
+  let system: string | undefined;
+  const complete: CleanupCompleter<string> = async (_model, request) => {
+    system = request.systemPrompt;
+    return { content: [{ type: "text", text: "ok" }] };
+  };
+  await cleanTranscript({ model: "m", prompt: "P", transcript: "x", folder: "pi-voice", complete });
+  assert.equal(system, `P\n\n${FOLDER_HEADER} pi-voice`);
 });
 
 test("conversation context keeps the newest text messages in order and drops the oldest past the limit", () => {

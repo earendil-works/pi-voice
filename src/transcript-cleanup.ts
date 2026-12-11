@@ -16,20 +16,29 @@ export const DEFAULT_CLEANUP_PROMPT = [
 export const CLEANUP_TIMEOUT_MS = 15_000;
 export const CONVERSATION_CONTEXT_LIMIT = 2000;
 export const CONVERSATION_CONTEXT_HEADER = "Conversation context (reference only, for terms and names):";
+const WORKING_FOLDER_HEADER = "Working folder (reference only, for terms and names):";
 
 export type ModelRef = { provider: string; id: string };
 
 export type CleanupRequest = { systemPrompt: string; userText: string };
 
+/** Reference material that helps the model spell names and terms the way the user means them. */
+type CleanupReference = {
+  /** Name of the working folder, never its full path. */
+  folder?: string;
+  context?: string;
+};
+
 export function buildCleanupRequest(
   prompt: string,
   transcript: string,
-  context?: string,
+  reference: CleanupReference = {},
 ): CleanupRequest {
-  const systemPrompt = context
-    ? `${prompt}\n\n${CONVERSATION_CONTEXT_HEADER}\n${context}`
-    : prompt;
-  return { systemPrompt, userText: transcript };
+  const sections = [prompt];
+  const folder = reference.folder?.trim();
+  if (folder) sections.push(`${WORKING_FOLDER_HEADER} ${folder}`);
+  if (reference.context) sections.push(`${CONVERSATION_CONTEXT_HEADER}\n${reference.context}`);
+  return { systemPrompt: sections.join("\n\n"), userText: transcript };
 }
 
 type SessionEntryLike = { type?: unknown; message?: unknown };
@@ -103,13 +112,17 @@ export async function cleanTranscript<M>(input: {
   prompt: string;
   transcript: string;
   context?: string;
+  folder?: string;
   complete: CleanupCompleter<M>;
   signal?: AbortSignal;
   timeoutMs?: number;
 }): Promise<CleanupOutcome> {
   if (input.signal?.aborted) return { status: "skipped", reason: "cancelled", message: "cancelled" };
 
-  const request = buildCleanupRequest(input.prompt, input.transcript, input.context);
+  const request = buildCleanupRequest(input.prompt, input.transcript, {
+    folder: input.folder,
+    context: input.context,
+  });
   const controller = new AbortController();
   let timedOut = false;
   const abort = () => controller.abort();

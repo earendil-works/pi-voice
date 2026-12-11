@@ -6,6 +6,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { getKeybindings } from "@earendil-works/pi-tui";
 import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import { CAPTURE_SAMPLE_RATE } from "./audio-constants.js";
 import { isMacOSPermissionDenied } from "./audio-errors.js";
 import { log, logStep, watchEventLoop } from "./log.js";
@@ -324,6 +325,7 @@ export function createPiVoiceRuntime(
         prompt: cleanup.prompt ?? DEFAULT_CLEANUP_PROMPT,
         transcript: raw,
         context: context || undefined,
+        folder: basename(ctx.cwd),
         complete: (selected, request, options) => ctx.modelRegistry.complete(selected, request, options),
         signal: cleanupAbort.signal,
       });
