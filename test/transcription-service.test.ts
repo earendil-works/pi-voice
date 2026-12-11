@@ -23,6 +23,7 @@ function settings(modelPath: string, modelId = "nemotron-3.5-asr-streaming-0.6b"
     voiceActivityDetection: true,
     longformChunking: true,
     transcribeFileExposure: "direct",
+    cleanup: { enabled: false, includeConversationContext: false },
     model: { source: "catalog", id: modelId, path: modelPath },
   };
 }

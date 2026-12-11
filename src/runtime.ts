@@ -6,13 +6,21 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { getKeybindings } from "@earendil-works/pi-tui";
 import { existsSync } from "node:fs";
+import { basename } from "node:path";
 import { CAPTURE_SAMPLE_RATE } from "./audio-constants.js";
 import { isMacOSPermissionDenied } from "./audio-errors.js";
-import { logStep, watchEventLoop } from "./log.js";
+import { log, logStep, watchEventLoop } from "./log.js";
 import { DictationController } from "./dictation-controller.js";
 import { VoiceKeys } from "./keybindings.js";
 import { requestReadyAfterReload, takeReadyRequest } from "./ready-handoff.js";
-import type { TranscribeSettings } from "./settings.js";
+import type { CleanupSettings, TranscribeSettings } from "./settings.js";
+import {
+  cleanTranscript,
+  conversationContext,
+  DEFAULT_CLEANUP_PROMPT,
+  selectCleanupModel,
+  type CleanupOutcome,
+} from "./transcript-cleanup.js";
 import { displayShortcut } from "./shortcut-core.js";
 import { TranscriptionService } from "./transcription-service.js";
 import { VoiceActivityDetection } from "./vad.js";
@@ -20,6 +28,7 @@ import type { RecordingMeter } from "./visualizer.js";
 
 type ActiveRecording = {
   dictation: DictationController;
+  settings: TranscribeSettings;
   meter: RecordingMeter;
   /** Ends the event-loop watch held for the whole recording. */
   unwatch: () => void;
@@ -67,6 +76,9 @@ export function createPiVoiceRuntime(
   let settingsLoaded = false;
   let settingsReadWarning: string | undefined;
   let settingsWarningShown = false;
+  /** Set while the cleanup request is in flight; Esc aborts it and pastes the raw transcript. */
+  let cleanupAbort: AbortController | undefined;
+  let cleanupFallbackWarned = false;
   let audioModulePromise: Promise<typeof import("./audio.js")> | undefined;
   let visualizerModulePromise: Promise<typeof import("./visualizer.js")> | undefined;
   const voiceActivity = new VoiceActivityDetection();
@@ -153,6 +165,7 @@ export function createPiVoiceRuntime(
       voiceActivityDetection: previous.voiceActivityDetection,
       longformChunking: previous.longformChunking,
       transcribeFileExposure: previous.transcribeFileExposure,
+      cleanup: previous.cleanup,
       postActivation: "advance",
     });
     if (configured) rememberSettings(configured);
@@ -227,6 +240,10 @@ export function createPiVoiceRuntime(
         void runExclusive(ctx, () => cancelRecording(ctx));
         return { consume: true };
       }
+      if (cleanupAbort) {
+        cleanupAbort.abort();
+        return { consume: true };
+      }
       if (dictation?.state.phase === "transcribing") {
         void dictation.cancel();
         ctx.ui.notify("Transcription cancelled", "info");
@@ -286,6 +303,37 @@ export function createPiVoiceRuntime(
     else ctx.ui.notify(transcriptionErrorMessage(state.cause), "error");
   }
 
+  /** Runs the optional cleanup pass; any outcome other than "cleaned" leaves the raw text to paste. */
+  async function cleanUpDictation(
+    ctx: ExtensionContext,
+    cleanup: CleanupSettings,
+    raw: string,
+  ): Promise<CleanupOutcome> {
+    const { model, fellBack } = selectCleanupModel(cleanup.model, ctx.modelRegistry.getAvailable(), ctx.model);
+    if (fellBack && !cleanupFallbackWarned) {
+      cleanupFallbackWarned = true;
+      ctx.ui.notify("The cleanup model is no longer available; using the session model", "warning");
+    }
+    if (!model) return { status: "skipped", reason: "error", message: "no model available" };
+    const context = cleanup.includeConversationContext
+      ? conversationContext(ctx.sessionManager.getBranch())
+      : undefined;
+    cleanupAbort = new AbortController();
+    try {
+      return await cleanTranscript({
+        model,
+        prompt: cleanup.prompt ?? DEFAULT_CLEANUP_PROMPT,
+        transcript: raw,
+        context: context || undefined,
+        folder: basename(ctx.cwd),
+        complete: (selected, request, options) => ctx.modelRegistry.complete(selected, request, options),
+        signal: cleanupAbort.signal,
+      });
+    } finally {
+      cleanupAbort = undefined;
+    }
+  }
+
   async function stopAndTranscribe(ctx: ExtensionContext): Promise<void> {
     const {
       clearTranscribeWidget,
@@ -305,11 +353,28 @@ export function createPiVoiceRuntime(
       if (!result) {
         await reportDictationError(ctx, active.dictation);
       } else if (result.text) {
-        ctx.ui.pasteToEditor(result.text);
-        showTranscribeStatus(
-          ctx,
-          formatTranscriptionSummary(result.speechSeconds, result.transcribeSeconds),
-        );
+        let text = result.text;
+        let summary = formatTranscriptionSummary(result.speechSeconds, result.transcribeSeconds);
+        const cleanup = active.settings.cleanup;
+        if (cleanup.enabled) {
+          logStep("cleaning up", `${result.text.length} characters`);
+          log.debug(`raw transcript: ${result.text}`);
+          showTranscribeStatus(ctx, "Cleaning up…", { cancelKeys });
+          const started = performance.now();
+          const outcome = await cleanUpDictation(ctx, cleanup, result.text);
+          if (shuttingDown) return;
+          if (outcome.status === "cleaned") {
+            text = outcome.text;
+            summary += ` · ${((performance.now() - started) / 1000).toFixed(1)}s cleanup`;
+          } else {
+            summary += " · cleanup skipped";
+            if (outcome.reason !== "cancelled") {
+              ctx.ui.notify(`Cleanup failed (${outcome.message}); pasted raw transcript`, "warning");
+            }
+          }
+        }
+        ctx.ui.pasteToEditor(text);
+        showTranscribeStatus(ctx, summary);
         keepCompletionVisible = true;
         if (result.interruption) {
           ctx.ui.notify(
@@ -382,7 +447,7 @@ export function createPiVoiceRuntime(
         `${rawKeyHint(stopKeys, "to transcribe")}  ${keys.hint("voice.dictation.cancel", "to discard")}`,
       );
       updateMeter();
-      recording = { dictation: controller, meter, unwatch: watchEventLoop() };
+      recording = { dictation: controller, settings: configured, meter, unwatch: watchEventLoop() };
       listenForKeys(ctx);
     } catch (error) {
       recording?.unwatch();
@@ -512,6 +577,7 @@ export function createPiVoiceRuntime(
         ctx,
         settings?.shortcut ?? registeredShortcut,
         settings?.transcribeFileExposure,
+        settings?.cleanup,
       );
       if (!configured) return;
       rememberSettings(configured);
@@ -529,6 +595,7 @@ export function createPiVoiceRuntime(
   async function shutdown(ctx: ExtensionContext): Promise<void> {
     shuttingDown = true;
     cancelCompletionWidgetTimer();
+    cleanupAbort?.abort();
     const disposal = dictation?.dispose();
     recording?.meter.stop();
     recording?.unwatch();

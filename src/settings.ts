@@ -8,6 +8,7 @@ import {
 import { autoLanguagePolicy } from "./language-detection-policy.js";
 import { normalizeShortcut } from "./shortcut-core.js";
 import { legacySettingsPath, settingsPath } from "./settings-path.js";
+import type { ModelRef } from "./transcript-cleanup.js";
 
 const SETTINGS_VERSION = 1;
 
@@ -32,6 +33,18 @@ export type TranscriptionLanguage = string;
 
 export type TranscribeFileExposure = "direct" | "deferred";
 
+/** Dictation-only LLM pass that tidies the raw transcript. Off unless enabled. */
+export type CleanupSettings = {
+  enabled: boolean;
+  /** Only stored once the user edits the prompt; absent means the built-in default. */
+  prompt?: string;
+  /** Absent means the session model. */
+  model?: ModelRef;
+  includeConversationContext: boolean;
+};
+
+export const DEFAULT_CLEANUP: CleanupSettings = { enabled: false, includeConversationContext: false };
+
 export type TranscribeSettings = {
   version: 1;
   backend: { type: "transcribe-cpp" };
@@ -46,6 +59,7 @@ export type TranscribeSettings = {
   longformChunking: boolean;
   /** Hidden, settings.json only: how Pi declares transcribe_file to the model. */
   transcribeFileExposure: TranscribeFileExposure;
+  cleanup: CleanupSettings;
   model: {
     source: "catalog";
     id: string;
@@ -123,6 +137,21 @@ export function transcriptionLanguageForModel(
   return defaultTranscriptionLanguage(model, preferredLanguages);
 }
 
+function validateCleanup(value: unknown): CleanupSettings {
+  if (!isObject(value)) return { ...DEFAULT_CLEANUP };
+  const prompt = typeof value.prompt === "string" && value.prompt.trim() ? value.prompt : undefined;
+  const model =
+    isObject(value.model) && typeof value.model.provider === "string" && typeof value.model.id === "string"
+      ? { provider: value.model.provider, id: value.model.id }
+      : undefined;
+  return {
+    enabled: value.enabled === true,
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(model ? { model } : {}),
+    includeConversationContext: value.includeConversationContext === true,
+  };
+}
+
 function validateSettings(value: unknown): TranscribeSettings | undefined {
   if (!isObject(value) || value.version !== SETTINGS_VERSION) return undefined;
   if (!isObject(value.backend) || value.backend.type !== "transcribe-cpp") return undefined;
@@ -154,6 +183,7 @@ function validateSettings(value: unknown): TranscribeSettings | undefined {
     voiceActivityDetection: value.voiceActivityDetection !== false,
     longformChunking: value.longformChunking !== false,
     transcribeFileExposure: value.transcribeFileExposure === "deferred" ? "deferred" : "direct",
+    cleanup: validateCleanup(value.cleanup),
     model: {
       source: "catalog",
       id: value.model.id,
@@ -223,6 +253,7 @@ type ModelSettingsOptions = {
   voiceActivityDetection?: boolean;
   longformChunking?: boolean;
   transcribeFileExposure?: TranscribeFileExposure;
+  cleanup?: CleanupSettings;
 };
 
 export function settingsForModel(
@@ -250,6 +281,7 @@ export function settingsForModel(
     voiceActivityDetection: options.voiceActivityDetection ?? true,
     longformChunking: options.longformChunking ?? true,
     transcribeFileExposure: options.transcribeFileExposure ?? "direct",
+    cleanup: validateCleanup(options.cleanup),
     model: { source: "catalog", id: modelId, path: modelPath },
   };
 }
