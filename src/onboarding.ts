@@ -23,6 +23,7 @@ import {
   writeSettings,
   type ChineseOutput,
   type MicrophoneSetting,
+  type CleanupSettings,
   type TranscribeFileExposure,
   type TranscribeSettings,
   type TranscriptionLanguage,
@@ -59,6 +60,7 @@ type ModelSelectionOptions = {
   voiceActivityDetection?: boolean;
   longformChunking?: boolean;
   transcribeFileExposure?: TranscribeFileExposure;
+  cleanup?: CleanupSettings;
   /** Persists language changes made before this flow activates a model. */
   onPreferredLanguagesChange?: (languages: string[]) => Promise<void>;
   postActivation?: CatalogModelPostActivation;
@@ -86,6 +88,7 @@ export async function runModelSelection(
       voiceActivityDetection: configured?.voiceActivityDetection ?? options.voiceActivityDetection,
       longformChunking: configured?.longformChunking ?? options.longformChunking,
       transcribeFileExposure: configured?.transcribeFileExposure ?? options.transcribeFileExposure,
+      cleanup: configured?.cleanup ?? options.cleanup,
     }),
     (settings) => {
       configured = settings;
@@ -217,6 +220,7 @@ export async function changeOnboardingModel(
       voiceActivityDetection: current.voiceActivityDetection,
       longformChunking: current.longformChunking,
       transcribeFileExposure: current.transcribeFileExposure,
+      cleanup: current.cleanup,
     }),
     (settings) => {
       chosen = settings;
@@ -268,6 +272,7 @@ export async function runOnboarding(
   ctx: ExtensionContext,
   shortcut: string,
   transcribeFileExposure?: TranscribeFileExposure,
+  cleanup?: CleanupSettings,
 ): Promise<TranscribeSettings | undefined> {
   if (!requireTui(ctx)) return undefined;
 
@@ -286,7 +291,7 @@ export async function runOnboarding(
     // the real wait on this machine.
     const picks = recommendModels(CATALOG_MODELS, languages);
     const { activate, waitForCommits } = createSettingsActivation(
-      () => ({ shortcut, preferredLanguages: languages, transcribeFileExposure }),
+      () => ({ shortcut, preferredLanguages: languages, transcribeFileExposure, cleanup }),
       (settings) => {
         configured = settings;
       },
