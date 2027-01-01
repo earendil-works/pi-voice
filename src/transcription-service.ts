@@ -229,6 +229,8 @@ export class TranscriptionService {
   ): Promise<Transcript> {
     if (this.shuttingDown) return Promise.reject(new Error("Pi Voice is shutting down"));
     if (signal?.aborted) return Promise.reject(abortError(signal));
+    // Some models hallucinate text on digital silence. Keep even the quietest nonzero signal.
+    if (pcm.length > 0 && pcm.every((sample) => sample === 0)) return Promise.resolve({ text: "" });
 
     const result = new Promise<Transcript>((resolve, reject) => {
       const job: TranscriptionJob = {

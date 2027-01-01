@@ -81,7 +81,7 @@ const LONG = { seconds: 100, pauses: [[29, 30], [58, 59]] as Array<[number, numb
 
 function longClip(): { pcm: Float32Array; probs: number[] } {
   const probs = probsWithPauses(LONG.seconds, LONG.pauses);
-  return { pcm: new Float32Array(probs.length * FRAME), probs };
+  return { pcm: new Float32Array(probs.length * FRAME).fill(0.1), probs };
 }
 
 test("live chunks decode before the take ends, at the same cuts as one push", async () => {
@@ -178,7 +178,7 @@ test("long files are scored once and decoded in chunks", async (t) => {
   assert.equal(h.decoded.length, 4);
 
   // Short files are never scored.
-  await h.service.transcribeFile(canary, new Float32Array(s(10)));
+  await h.service.transcribeFile(canary, new Float32Array(s(10)).fill(0.1));
   assert.equal(scored, 1);
 });
 

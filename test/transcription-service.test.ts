@@ -104,6 +104,30 @@ function createHarness(blockedIds: readonly number[] = []): {
   };
 }
 
+test("silent files skip the model, but even one quiet sample goes through", async (t) => {
+  const h = createHarness();
+  t.after(() => h.service.shutdown());
+  const model = settings("model-a", "SenseVoiceSmall");
+  const samples = new Float32Array(32_000);
+  samples[0] = -0;
+
+  assert.deepEqual(await h.service.transcribeFile(model, samples), { text: "" });
+  assert.equal(h.events.length, 0);
+
+  samples[samples.length - 1] = 1 / 32_768;
+  await h.service.transcribeFile(model, samples);
+  assert.ok(h.events.includes("run:0"));
+});
+
+test("silent files still respect cancellation and shutdown", async () => {
+  const service = createTestService();
+  const samples = new Float32Array(16_000);
+  const signal = AbortSignal.abort(new Error("cancelled"));
+  await assert.rejects(service.transcribeFile(settings("model-a"), samples, signal), /cancelled/);
+  await service.shutdown();
+  await assert.rejects(service.transcribeFile(settings("model-a"), samples), /shutting down/);
+});
+
 test("queued jobs sharing a model load it once", async () => {
   const harness = createHarness([1]);
   const first = text(harness.service.transcribeFile(settings("model-a"), pcm(1)));
