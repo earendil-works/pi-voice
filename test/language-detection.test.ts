@@ -15,7 +15,7 @@ const settings = settingsForModel("canary-180m-flash", "/mock/canary.gguf", {
   preferredLanguages: ["en", "de"],
   transcriptionLanguage: "auto",
 });
-const SPEECH = new Float32Array(16000);
+const SPEECH = new Float32Array(16000).fill(0.1);
 
 function prediction(code: string): LangIdResult {
   return {
